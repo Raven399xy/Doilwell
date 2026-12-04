@@ -1,10 +1,14 @@
-/* Doilwell course catalogue and access control.
-   - Set paystackKey to your Paystack PUBLIC key to take real payments (until then the payment page runs in demo mode).
-   - Course outlines are blank for now: fill a course's desc and lessons ([{ t: 'Lesson title', src: 'video URL' }]).
-     A lesson's src plays once the course is unlocked. */
+/* Doilwell course catalogue and customer access (no login needed).
+   - paystackKey: your Paystack PUBLIC key (until it is set, the payment page runs in demo mode).
+   - api / apiKey: the Supabase Edge Function "doilwell-access". It verifies each payment, saves the customer
+     in the database and remembers which courses they own (see supabase-setup.sql and doilwell-access.ts).
+   - Lesson videos: put each lesson's video link in its src ([{ t: 'Lesson title', src: 'video URL' }]).
+     A lesson plays once the course is unlocked by payment. Course outlines: fill desc and lessons the same way. */
 window.DOILWELL = {
   currency: 'USD',
   paystackKey: 'pk_test_REPLACE_WITH_YOUR_PAYSTACK_PUBLIC_KEY',
+  api: 'https://clbxzcxgxxaaowvdkyus.supabase.co/functions/v1/doilwell-access',
+  apiKey: 'sb_publishable_cbWxLMFmFB44fh5YREfXdA_KsO7x_oq', // publishable key: safe in the browser
   courses: {
  "ct-workover": {
   "title": "Advanced Coiled Tubing and Hydraulic Workover Operations",
@@ -750,12 +754,52 @@ window.DOILWELL = {
   "lessons": []
  }
 },
-  hasAccess(id){ try { return JSON.parse(localStorage.getItem('doilwell-access') || '[]').includes(id); } catch (e) { return false; } },
-  grant(id){ try { const a = JSON.parse(localStorage.getItem('doilwell-access') || '[]'); if (!a.includes(id)) a.push(id); localStorage.setItem('doilwell-access', JSON.stringify(a)); } catch (e) {} }
+  token() { try { return localStorage.getItem('doilwell-token') || (document.cookie.match(/(?:^|; )doilwell_token=([^;]+)/) || [])[1] || ''; } catch (e) { return ''; } },
+  saveToken(t) {
+    try { localStorage.setItem('doilwell-token', t); } catch (e) {}
+    document.cookie = 'doilwell_token=' + t + '; max-age=34560000; path=/; SameSite=Lax' + (location.protocol === 'https:' ? '; Secure' : '');
+  },
+  access() { try { return JSON.parse(localStorage.getItem('doilwell-access') || '[]'); } catch (e) { return []; } },
+  setAccess(a) { try { localStorage.setItem('doilwell-access', JSON.stringify(a)); } catch (e) {} },
+  hasAccess(id) { return this.access().includes(id); },
+  grantDemo(id) { const a = this.access(); if (!a.includes(id)) a.push(id); this.setAccess(a); },
+  savePending(p) { try { const a = JSON.parse(localStorage.getItem('doilwell-pending') || '[]'); a.push(p); localStorage.setItem('doilwell-pending', JSON.stringify(a)); } catch (e) {} },
+  async call(body) {
+    const r = await fetch(this.api, { method: 'POST', headers: { 'Content-Type': 'application/json', apikey: this.apiKey }, body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || 'Request failed');
+    return d;
+  },
+  apply(d) { if (d.token) this.saveToken(d.token); this.setAccess(d.courses || []); return d; },
+  verify(p) { return this.call({ action: 'verify', ...p }).then(d => this.apply(d)); },
+  restore(email, reference) { return this.call({ action: 'restore', email, reference }).then(d => this.apply(d)); },
+  refresh() { return this._rp || (this._rp = this.load()); },
+  async load() {
+    let pend = [];
+    try { pend = JSON.parse(localStorage.getItem('doilwell-pending') || '[]').filter(p => Date.now() - p.t < 259200000); } catch (e) {}
+    const left = [];
+    for (const p of pend) { try { await this.verify(p); } catch (e) { left.push(p); } }
+    try { localStorage.setItem('doilwell-pending', JSON.stringify(left)); } catch (e) {}
+    const t = this.token();
+    if (t) { try { this.apply(Object.assign(await this.call({ action: 'check', token: t }), { token: '' })); } catch (e) {} }
+    return this.access();
+  }
 };
-function videoPanel(id){
+function videoPanel(id) {
   const D = window.DOILWELL;
   return { id, c: D.courses[id], current: 0, unlocked: D.hasAccess(id),
-    get lesson(){ return this.c.lessons[this.current] || { t: this.c.title, src: '' }; },
-    pick(i){ if (this.unlocked) this.current = i; } };
+    init() { D.refresh().then(() => { this.unlocked = D.hasAccess(id); }); },
+    get lesson() { return this.c.lessons[this.current] || { t: this.c.title, src: '' }; },
+    pick(i) { if (this.unlocked) this.current = i; } };
+}
+function restoreForm() {
+  return { email: '', ref: '', busy: false, msg: '',
+    async go() {
+      this.msg = '';
+      if (!/^\S+@\S+\.\S+$/.test(this.email.trim()) || !this.ref.trim()) { this.msg = 'Enter the email and payment reference from your receipt.'; return; }
+      this.busy = true;
+      try { await window.DOILWELL.restore(this.email.trim().toLowerCase(), this.ref.trim()); this.msg = 'Access restored. Reloading...'; setTimeout(() => location.reload(), 700); }
+      catch (e) { this.msg = e.message || 'Could not restore access.'; }
+      this.busy = false;
+    } };
 }

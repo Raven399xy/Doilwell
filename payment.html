@@ -4,10 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Doilwell Institute — Center For Applied Engineering and Technology — Course Payment</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
   <script src="doilwell-courses.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@300;400;600;700;800;900&family=Crimson+Pro:ital,wght@0,300;0,400;0,600;1,300;1,400&display=swap" rel="stylesheet" />
   <script>
     tailwind.config = {
@@ -424,8 +425,6 @@
     .vid-item:not(:disabled):hover,.vid-item.active{background:rgba(245,158,11,.08);color:var(--amber)}
   </style>
   <script src="https://js.paystack.co/v1/inline.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
-  <script defer src="doilwell-auth.js"></script>
 </head>
 <body>
 
@@ -524,6 +523,7 @@
             <div><label class="form-label" for="pp">Phone (optional)</label><input id="pp" type="tel" class="form-field" x-model="f.phone" autocomplete="tel" /></div>
             <p x-show="err" x-text="err" class="text-sm text-red-500" role="alert"></p>
             <button type="submit" class="btn-primary" style="width:100%" :disabled="busy"><span x-text="busy ? 'Processing…' : 'Pay $' + price"></span></button>
+            <p class="content-text" style="font-size:.9rem">Your name, email and phone are stored securely so this course stays unlocked for you.</p>
             <p x-show="demo" class="content-text" style="font-size:.9rem">Demo mode: no real charge is made until a Paystack public key is set in doilwell-courses.js.</p>
           </form></template>
 
@@ -534,7 +534,8 @@
 
           <template x-if="paid"><div class="highlight-box mt-4">
             <p class="art-sub-title" style="margin-top:0">Payment received</p>
-            <p class="content-text">Your course videos are now unlocked.</p>
+            <p class="content-text">Your course videos are now unlocked and stay unlocked for you.</p>
+            <p class="content-text" x-show="ref" style="font-size:.95rem">Payment reference: <strong x-text="ref"></strong>. Keep it: with your email it restores your access on another device.</p>
             <a :href="'courses.html?open=' + id + '#' + id" class="btn-primary" style="margin-top:8px">Watch Course Videos</a>
           </div></template>
         </div></aside>
@@ -602,7 +603,7 @@
     function payApp() {
       const D = window.DOILWELL;
       return {
-        menuOpen: false, darkMode: false, id: null, c: null, paid: false, busy: false, err: '',
+        menuOpen: false, darkMode: false, id: null, c: null, paid: false, busy: false, err: '', ref: '',
         f: { name: '', email: '', phone: '' }, entries: Object.entries(D.courses),
         get price() { return this.c ? this.c.price : 0; },
         get demo() { return !/^pk_(test|live)_[A-Za-z0-9]{10,}/.test(D.paystackKey); },
@@ -611,6 +612,8 @@
           this.id = new URLSearchParams(location.search).get('course');
           this.c = D.courses[this.id] || null;
           this.paid = !!this.c && D.hasAccess(this.id);
+          try { const s = JSON.parse(localStorage.getItem('doilwell-customer') || 'null'); if (s) Object.assign(this.f, s); } catch (e) {}
+          D.refresh().then(() => { this.paid = !!this.c && D.hasAccess(this.id); });
         },
         toggleDark() {
           this.darkMode = !this.darkMode;
@@ -619,14 +622,28 @@
         },
         pay() {
           this.err = '';
+          const rand = () => ((window.crypto && crypto.randomUUID) ? crypto.randomUUID().replace(/-/g, '') : Math.random().toString(36).slice(2) + Date.now().toString(36)).slice(0, 24);
+          const finish = async ref => {
+            this.busy = true; this.err = ''; this.ref = ref;
+            const info = { reference: ref, course_id: this.id, name: this.f.name.trim(), email: this.f.email.trim().toLowerCase(), phone: this.f.phone.trim(), t: Date.now() };
+            try {
+              await D.verify(info);
+              try { localStorage.setItem('doilwell-customer', JSON.stringify({ name: info.name, email: info.email, phone: info.phone })); } catch (e) {}
+              this.paid = true;
+            } catch (e) {
+              D.savePending(info);
+              this.err = 'Your payment was received but could not be confirmed yet. Keep this reference: ' + ref + '. Your course will unlock automatically once it is confirmed, or contact us.';
+            }
+            this.busy = false;
+          };
           if (!this.f.name.trim() || !/^\S+@\S+\.\S+$/.test(this.f.email.trim())) { this.err = 'Enter your full name and a valid email address.'; return; }
-          const done = () => { D.grant(this.id); this.paid = true; this.busy = false; };
-          if (this.demo) { this.busy = true; setTimeout(done, 1200); return; }
+          const demoDone = () => { D.grantDemo(this.id); this.paid = true; this.busy = false; };
+          if (this.demo) { this.busy = true; setTimeout(demoDone, 1200); return; }
           if (!window.PaystackPop) { this.err = 'The payment service could not load. Check your connection and try again.'; return; }
           this.busy = true;
           PaystackPop.setup({ key: D.paystackKey, email: this.f.email.trim(), amount: this.c.price * 100, currency: D.currency,
-            ref: 'DW-' + this.id + '-' + Date.now(), metadata: { course: this.c.title, name: this.f.name.trim(), phone: this.f.phone.trim() },
-            callback: () => done(), onClose: () => { this.busy = false; } }).openIframe();
+            ref: 'DW-' + rand(), metadata: { course_id: this.id, course: this.c.title, name: this.f.name.trim(), phone: this.f.phone.trim() },
+            callback: r => finish(r.reference), onClose: () => { this.busy = false; } }).openIframe();
         }
       };
     }
